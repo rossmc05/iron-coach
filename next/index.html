@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="../icon.svg">
-<title>Iron Coach 0.6 test</title>
+<title>Iron Coach 0.7 test</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -35,6 +35,8 @@
     <figure><figcaption id="iscap"></figcaption><canvas id="is" width="620" height="720"></canvas></figure>
     <div>
       <div class="bar" id="parts" role="group" aria-label="Moment in the swing"><button data-part="setup">Setup</button><button data-part="top">Top</button><button data-part="hit">Impact</button><button data-part="finish">Finish</button></div>
+      <div class="bar" id="views" role="group" aria-label="Camera"><button data-view="front">From the front</button><button data-view="behind">From behind</button></div>
+      <p id="viewnote" class="dim" hidden>This view is for you to look at. The app doesn't judge it yet.</p>
       <div id="drill"></div>
     </div>
   </div>
@@ -47,11 +49,14 @@
   <div id="last"></div>
   <div id="videos">
     <figure><figcaption id="livetext">Turn on the webcam to see yourself here.</figcaption><video id="view" autoplay muted playsinline></video>
-      <div class="bar"><select id="cameras" aria-label="Webcam" hidden></select><label id="expo" hidden>Exposure <input id="exposure" type="range" min="-11" max="-3" step="1"></label><label>R10 to ball <input id="feet" type="number" min="5" max="10" step="0.5"> ft</label></div></figure>
-    <figure><figcaption id="replaytext">Your swing replays here after each shot.</figcaption><video id="replay" muted playsinline></video>
-      <div class="bar" id="controls" hidden><button id="play">Pause</button><button id="back" aria-label="Back one frame">‹</button><button id="next" aria-label="Forward one frame">›</button>
-      <input id="seek" type="range" min="0" max="1" step="0.001" aria-label="Position"><select id="speed" aria-label="Speed"><option value="0.125">⅛ speed</option><option value="0.25">¼ speed</option><option value="0.5">½ speed</option><option value="1">Full speed</option></select></div></figure>
+      <div class="bar"><select id="cameras" aria-label="Front webcam" hidden></select><label id="expo" hidden>Exposure <input id="exposure" type="range" min="-11" max="-3" step="1"></label><label>R10 to ball <input id="feet" type="number" min="5" max="10" step="0.5"> ft</label></div></figure>
+    <figure><figcaption id="livetext2">A second camera behind your hands shows your swing path. It's optional.</figcaption><video id="view2" autoplay muted playsinline hidden></video>
+      <div class="bar"><button id="camera2">Add a second camera</button><select id="cameras2" aria-label="Second camera" hidden></select><label id="expo2" hidden>Exposure <input id="exposure2" type="range" min="-11" max="-3" step="1"></label></div></figure>
+    <figure><figcaption id="replaytext">Your swing replays here after each shot.</figcaption><video id="replay" muted playsinline></video></figure>
+    <figure id="second" hidden><figcaption>The same swing from behind</figcaption><video id="replay2" muted playsinline></video></figure>
   </div>
+      <div class="bar" id="controls" hidden><button id="play">Pause</button><button id="back" aria-label="Back one frame">‹</button><button id="next" aria-label="Forward one frame">›</button>
+      <input id="seek" type="range" min="0" max="1" step="0.001" aria-label="Position"><select id="speed" aria-label="Speed"><option value="0.125">⅛ speed</option><option value="0.25">¼ speed</option><option value="0.5">½ speed</option><option value="1">Full speed</option></select></div>
   <div class="bar"><h2 id="title"></h2><button id="csv">Save shots</button><button id="savelog">Save log</button></div>
   <div class="wrap"><table>
     <thead><tr><th>Time</th><th>Club</th><th>Ball mph</th><th>Club mph</th><th>Launch</th><th>Direction</th><th>Face</th><th>Path</th><th>Attack</th><th>Spin</th><th>Tempo</th><th></th></tr></thead>

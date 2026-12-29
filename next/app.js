@@ -1,5 +1,5 @@
 "use strict";
-const VERSION = "0.6 test";
+const VERSION = "0.7 test";
 const $ = id => document.getElementById(id);
 const make = (tag, text, look) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (look) e.className = look; return e; };
 // This version keeps its own copy of everything, and starts from what 0.5 already had.
@@ -98,7 +98,7 @@ function verdict(s, w, p) {
   // During a swing drill the swing is what counts. Otherwise it's how solid the strike was.
   const c = Coach.CHANGES.find(c => c.id === s.focus) ?? p?.change, r = seen(s), v = c?.value(s, r), known = Number.isFinite(v);
   const swing = !c ? null : known && c.byVisit ? { text: `About ${c.show(v)} at the top`, detail: `Goal for the visit: ${c.target}` } : known ? { ok: c.pass(v), text: c.pass(v) ? c.yes : c.no, detail: `${c.show(v)}, goal ${c.target}` }
-    : reviews[s.video]?.problem ? { text: "Couldn't read that swing" } : s.video || stream ? { text: "Reading your swing…" } : { text: "Turn on the webcam to check your swing" };
+    : reviews[s.video]?.problem ? { text: "Couldn't read that swing" } : s.video || front.stream ? { text: "Reading your swing…" } : { text: "Turn on the webcam to check your swing" };
   const solid = w.base.line ? Coach.solid(s, w.base) : null;
   return { swing, solid, drill: s.phase === "drill" && !Object.values(Coach.MARKS).some(d => d.name === s.drill) };
 }
@@ -170,6 +170,8 @@ function swingPage() {
   $("focus").textContent = c.name; $("why").textContent = p.why;
   part ??= c.part;
   for (const b of $("parts").children) b.setAttribute("aria-pressed", b.dataset.part === part);
+  for (const b of $("views").children) b.setAttribute("aria-pressed", b.dataset.view === view);
+  $("viewnote").hidden = view === "front";
   $("drill").replaceChildren(make("h2", p.plan.name), steps(p.plan), make("p", `${c.means} Goal: ${c.target}.`));
   const row = (x, now) => {
     const tr = make("tr", null, now ? "now" : ""), first = make("td"); first.append(make("b", x.name), make("small", x.means)); tr.append(first);
@@ -186,18 +188,30 @@ function swingPage() {
     : recent ? "Your head and hip movement are still steady, so leave those alone." : "After your first scored visit, each visit gets its own column here.";
   pictures(base, all, c);
 }
+// The moment is found in the front video, then the same moment is shown from behind.
+let view = "front";
 async function pictures(base, all, c) {
-  const typical = list => { const v = list.filter(s => seen(s) && Number.isFinite(c.value(s, seen(s)))), m = Coach.median(v.map(s => c.value(s, seen(s)))); return v.sort((a, b) => Math.abs(c.value(a, seen(a)) - m) - Math.abs(c.value(b, seen(b)) - m))[0]; };
-  const a = typical(base.shots), recent = all.findLast(s => s.list.some(seen)), b = recent && typical(recent.scored.length ? recent.scored : recent.list), key = [part, a?.video, b?.video, allowed].join();
+  const fromBehind = view === "behind", usable = s => seen(s) && (!fromBehind || s.video2);
+  const typical = list => { const v = list.filter(s => usable(s) && Number.isFinite(c.value(s, seen(s)))), m = Coach.median(v.map(s => c.value(s, seen(s)))); return v.sort((a, b) => Math.abs(c.value(a, seen(a)) - m) - Math.abs(c.value(b, seen(b)) - m))[0]; };
+  const best = visit => visit && typical(visit.scored.some(usable) ? visit.scored : visit.list);
+  const recent = all.findLast(s => s.list.some(usable)), first = fromBehind ? all.find(s => s.list.some(usable)) : null;
+  const a = fromBehind ? (first !== recent ? best(first) : null) : typical(base.shots), b = best(recent), key = [view, part, a?.video, b?.video, allowed].join();
   if (key === painted) return;
   painted = key;
-  for (const [canvas, cap, s, name, none] of [[$("was"), $("wascap"), a, "Baseline, a typical swing", allowed ? "Your baseline swings are being read." : "Choose your folder to see your baseline swing."], [$("is"), $("iscap"), b, recent?.id === session ? "Today, a typical swing" : "Last visit, a typical swing", "Your next visit shows here."]]) {
+  const rows = [[$("was"), $("wascap"), a, fromBehind ? "First visit with this camera" : "Baseline, a typical swing", fromBehind ? "Your first visit with the second camera shows here once you have two." : allowed ? "Your baseline swings are being read." : "Choose your folder to see your baseline swing."],
+    [$("is"), $("iscap"), b, recent?.id === session ? "Today, a typical swing" : "Last visit, a typical swing", fromBehind ? "Turn on the second camera, on the Shots and video page, to see this view." : "Your next visit shows here."]];
+  for (const [canvas, cap, s, name, none] of rows) {
     canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height); cap.textContent = s ? name : none;
     if (!s) continue;
-    try { const blob = await clipOf(s); if (painted !== key) return; if (blob) await Swing.paint(canvas, blob, seen(s), part); else cap.textContent = "That video isn't in the folder."; } catch (e) { cap.textContent = "That video couldn't be shown."; log("picture: " + e.message); }
+    try {
+      const blob = await (fromBehind ? fileOf(s.video2) : clipOf(s)); if (painted !== key) return;
+      if (!blob) cap.textContent = "That video isn't in the folder.";
+      else if (fromBehind) await Swing.wide(canvas, blob, seen(s)[part] - s.videoFrom + s.videoFrom2); else await Swing.paint(canvas, blob, seen(s), part);
+    } catch (e) { cap.textContent = "That video couldn't be shown."; log("picture: " + e.message); }
   }
 }
 for (const b of $("parts").children) b.onclick = () => { part = b.dataset.part; swingPage(); };
+for (const b of $("views").children) b.onclick = () => { view = b.dataset.view; swingPage(); };
 
 // ---------- Shots page ----------
 const one = v => v.toFixed(1), mph = v => one(v * Coach.MPH);
@@ -214,10 +228,10 @@ function shotsPage() {
   $("last").replaceChildren(...FIELDS.map(([name, f]) => { const v = s && f(s), d = make("div"); d.append(make("span", name), make("b", v || (s ? "Not read" : "--"), v ? "" : "none")); return d; }));
   $("title").textContent = `${shown.length} shot${shown.length === 1 ? "" : "s"}` + (strays ? `, ${strays} reading${strays > 1 ? "s" : ""} with no club hidden` : "");
   $("rows").replaceChildren(...shown.slice(-200).reverse().map(x => {
-    const tr = make("tr", null, (x.practice ? "practice " : "") + (x.excluded ? "out " : "") + (x.video ? "clip" : ""));
-    const cells = [(x.video ? "▶ " : "") + x.at.slice(5, 16).replace("T", " "), x.club + (x.practice ? " (no ball read)" : ""), x.ballSpeed && mph(x.ballSpeed), x.clubSpeed && mph(x.clubSpeed),
+    const tr = make("tr", null, (x.practice ? "practice " : "") + (x.excluded ? "out " : "") + (x.video || x.video2 ? "clip" : ""));
+    const cells = [(x.video || x.video2 ? "▶ " : "") + x.at.slice(5, 16).replace("T", " "), x.club + (x.practice ? " (no ball read)" : ""), x.ballSpeed && mph(x.ballSpeed), x.clubSpeed && mph(x.clubSpeed),
       x.launch && one(x.launch) + "°", side(x.direction), side(x.face), side(x.path), x.attack && one(x.attack) + "°", x.spin && Math.round(x.spin) + (x.spinMeasured ? "" : " est."), x.backMs && one(x.backMs / x.downMs)];
-    if (x.video) { tr.title = "Click to replay this swing"; tr.onclick = () => openClip(x); }
+    if (x.video || x.video2) { tr.title = "Click to replay this swing"; tr.onclick = () => openClip(x); }
     tr.append(...cells.map(c => make("td", c || "–")));
     const b = make("button", x.excluded ? "Count it" : "Leave out"), td = make("td"); b.onclick = e => { e.stopPropagation(); change(x, { excluded: !x.excluded }); }; td.append(b); tr.append(td);
     return tr;
@@ -233,7 +247,7 @@ for (const b of document.querySelectorAll("nav button")) b.onclick = () => {
 };
 // The setup bar points at the next thing to turn on, and goes away on the Practice page once all three are on.
 function setup() {
-  const done = [allowed, !!stream, wanted], todo = done.indexOf(false);
+  const done = [allowed, !!front.stream, wanted], todo = done.indexOf(false);
   $("setup").hidden = todo < 0 && page === "practice";
   [$("folder"), $("camera"), $("connect")].forEach((b, i) => { b.classList.toggle("go", i === todo); if (document.activeElement === b) b.blur(); });
 }
@@ -270,69 +284,84 @@ function onEvent(e) {
   else if (e.kind === "shot") hit(e.shot);
 }
 
-// ---------- Webcam ----------
+// ---------- Webcams ----------
+// The front camera is the one the swing is read from. The second one films from behind the hands.
 // Recorders start every 4 s and overlap, so one of them always holds the seconds before a swing.
-const EVERY = 4000, LEAD = 2500, KEEP = 20, unsaved = new Set();
-let stream = null, recorders = [], beat = 0, swingAt = -1e9, clipNo = 0, showing = null, exposure = load("exposure", null);
+const EVERY = 4000, LEAD = 2500, KEEP = 40, unsaved = new Set();
+const front = { n: "", key: "camera", stream: null, recorders: [], exposure: load("exposure", null), off: "Turn on webcam", on: "Turn off webcam", hint: "Fit your whole body and the club in view, from setup to finish." };
+const behind = { n: "2", key: "camera2", stream: null, recorders: [], exposure: load("exposure2", null), off: "Add a second camera", on: "Turn off second camera", hint: "Put this one behind your hands, about hand height, looking toward the target." };
+let beat = 0, swingAt = -1e9, clipNo = 0, showing = null;
 const clips = new Map(); // file name -> clip, for this visit's latest swings
 const TYPE = ["video/mp4;codecs=avc1.640028", "video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(t => window.MediaRecorder?.isTypeSupported(t));
 
-function record() {
-  if (!stream) return;
-  const rec = new MediaRecorder(stream, { mimeType: TYPE, videoBitsPerSecond: 6e6 });
+function record(c) {
+  const rec = new MediaRecorder(c.stream, { mimeType: TYPE, videoBitsPerSecond: 6e6 });
   const r = { rec, at: performance.now(), parts: [], busy: false };
   rec.ondataavailable = e => { if (e.data.size) r.parts.push(e.data); };
   rec.onstart = () => { r.at = performance.now(); };
   rec.onerror = e => log("recorder: " + (e.error?.message ?? "error"));
-  rec.start(); recorders.push(r);
+  rec.start(); c.recorders.push(r);
 }
 function turnOver() {
   const now = performance.now();
   // Hold everything while the R10 is reading a swing, unless it is stuck.
-  const reading = live && (live.session.state === 3 || live.session.state === 4) && now - swingAt < 10000;
-  if (reading || recorders.some(r => r.busy)) return;
-  const newest = recorders.at(-1);
-  if (newest && now - newest.at < EVERY - 100) return;
-  record();
-  while (recorders.length > 2) drop(recorders.shift());
+  if (live && (live.session.state === 3 || live.session.state === 4) && now - swingAt < 10000) return;
+  for (const c of [front, behind]) {
+    const newest = c.recorders.at(-1);
+    if (!c.stream || c.recorders.some(r => r.busy) || (newest && now - newest.at < EVERY - 100)) continue;
+    record(c);
+    while (c.recorders.length > 2) drop(c.recorders.shift());
+  }
 }
 function drop(r) { r.parts = []; r.rec.ondataavailable = null; if (r.rec.state !== "inactive") r.rec.stop(); }
 
-async function keepClip(s) {
-  if (!stream || !recorders.length) return;
-  const heard = performance.now();
-  // The R10 reports a few seconds after the swing. Start the replay a little before it began reading.
-  const from = (heard - swingAt < 10000 ? swingAt : heard - 3000) - LEAD;
-  const r = recorders.findLast(x => !x.busy && x.at <= from) ?? recorders.find(x => !x.busy);
-  if (!r) return log("no recording free for this shot");
+async function take(c, from) {
+  if (!c.stream || !c.recorders.length) return null;
+  const r = c.recorders.findLast(x => !x.busy && x.at <= from) ?? c.recorders.find(x => !x.busy);
+  if (!r) { log("no recording free for this shot"); return null; }
   r.busy = true;
   await new Promise(ok => setTimeout(ok, 300));
   if (r.rec.state !== "inactive") { const done = new Promise(ok => { r.rec.onstop = ok; }); r.rec.stop(); await done; }
-  recorders = recorders.filter(x => x !== r);
+  c.recorders = c.recorders.filter(x => x !== r);
   const blob = new Blob(r.parts, { type: TYPE.split(";")[0] });
-  if (!blob.size) return log("the webcam recording was empty");
-  s.video = `swing-${visit}-${String(++clipNo).padStart(3, "0")}.${TYPE.includes("mp4") ? "mp4" : "webm"}`;
-  s.videoFrom = +(Math.max(0, from - r.at) / 1000).toFixed(2);
-  clips.set(s.video, blob);
-  unsaved.add(s.video);
+  if (!blob.size) { log("the webcam recording was empty"); return null; }
+  return { blob, at: r.at };
+}
+async function keepClip(s) {
+  if (!front.stream && !behind.stream) return;
+  const heard = performance.now(), name = `swing-${visit}-${String(++clipNo).padStart(3, "0")}`, end = TYPE.includes("mp4") ? ".mp4" : ".webm";
+  // The R10 reports a few seconds after the swing. Start the replay a little before it began reading.
+  let from = (heard - swingAt < 10000 ? swingAt : heard - 3000) - LEAD;
+  const [a, b] = await Promise.all([take(front, from), take(behind, from)]);
+  if (!a && !b) return;
+  // Both start times point at the same moment, so the two views can be shown together.
+  from = Math.max(from, a?.at ?? 0, b?.at ?? 0);
+  const put = (x, file) => { clips.set(file, x.blob); unsaved.add(file); log(`clip ${file}, ${(x.blob.size / 1e6).toFixed(1)} MB, swing from ${((from - x.at) / 1000).toFixed(2)} s`); return { file, from: +((from - x.at) / 1000).toFixed(2) }; };
+  if (a) { const c = put(a, name + end); s.video = c.file; s.videoFrom = c.from; }
+  if (b) { const c = put(b, name + "-behind" + end); s.video2 = c.file; s.videoFrom2 = c.from; }
   // Never let go of a clip that hasn't reached the folder, unless memory would run out.
-  for (const name of clips.keys()) if (clips.size > KEEP && (!unsaved.has(name) || clips.size > 60)) { clips.delete(name); unsaved.delete(name); }
-  log(`clip ${s.video}, ${(blob.size / 1e6).toFixed(1)} MB, swing from ${s.videoFrom} s`);
-  keep(); draw(); play(s, blob); reviewSoon(s);
-  saveSoon(0);
+  for (const file of clips.keys()) if (clips.size > KEEP && (!unsaved.has(file) || clips.size > 100)) { clips.delete(file); unsaved.delete(file); }
+  if (!mine.includes(s)) mine.push(s);
+  keep(); draw(); openClip(s); reviewSoon(s); saveSoon(0);
 }
 
-const clipOf = async s => clips.get(s.video) ?? (allowed ? await folder.getFileHandle(s.video).then(h => h.getFile()).catch(() => null) : null);
+const fileOf = async file => !file ? null : clips.get(file) ?? (allowed ? await folder.getFileHandle(file).then(h => h.getFile()).catch(() => null) : null);
+const clipOf = s => fileOf(s.video);
+let opening = null;
 async function openClip(s) {
-  const blob = await clipOf(s);
-  if (blob) return play(s, blob);
+  opening = s;
+  const [a, b] = await Promise.all([clipOf(s), fileOf(s.video2)]);
+  if (opening !== s) return;
+  if (a) return play(s, a, s.videoFrom, b, s.videoFrom2);
+  if (b) return play(s, b, s.videoFrom2);
   $("replaytext").textContent = allowed ? "That video isn't in the folder." : "Allow saving to the folder to open earlier videos.";
 }
-async function play(s, blob) {
-  const v = $("replay");
-  if (showing) URL.revokeObjectURL(showing.url);
-  const mine = showing = { url: URL.createObjectURL(blob), from: s.videoFrom, to: 0 };
-  $("controls").hidden = false;
+async function play(s, blob, from, blob2 = null, from2 = 0) {
+  const v = $("replay"), w = $("replay2");
+  if (showing) { URL.revokeObjectURL(showing.url); if (showing.url2) URL.revokeObjectURL(showing.url2); }
+  const mine = showing = { url: URL.createObjectURL(blob), from: from ?? 0, to: 0, url2: blob2 && URL.createObjectURL(blob2), shift: from2 - (from ?? 0) };
+  $("controls").hidden = false; $("second").hidden = !blob2;
+  if (blob2) w.src = mine.url2; else w.removeAttribute("src");
   $("replaytext").textContent = `${s.club}, ${s.at.slice(11, 16)}` + (s.clubSpeed ? `, club ${mph(s.clubSpeed)} mph` : "");
   v.src = mine.url;
   await new Promise(ok => { v.onloadedmetadata = ok; v.onerror = ok; });
@@ -352,6 +381,14 @@ function follow() {
     if (!v.paused && (v.ended || v.currentTime >= showing.to - 0.03)) { v.currentTime = showing.from; v.play().catch(() => {}); }
     if (document.activeElement !== $("seek") || !v.paused) $("seek").value = (v.currentTime - showing.from) / (showing.to - showing.from);
     $("play").textContent = v.paused ? "Play" : "Pause";
+    // The second view follows the first.
+    const w = $("replay2");
+    if (showing.url2 && w.readyState > 0 && !w.seeking) {
+      const t = Math.max(0, v.currentTime + showing.shift);
+      if (w.playbackRate !== v.playbackRate) w.playbackRate = v.playbackRate;
+      if (Math.abs(w.currentTime - t) > (v.paused ? 0.01 : 0.08)) w.currentTime = t;
+      if (v.paused !== w.paused) { if (v.paused) w.pause(); else if (!w.ended) w.play().catch(() => {}); }
+    }
   }
   requestAnimationFrame(follow);
 }
@@ -363,51 +400,67 @@ $("speed").onchange = e => { $("replay").playbackRate = +e.target.value; store("
 $("speed").value = load("speed", "0.25");
 requestAnimationFrame(follow);
 
-function cameraOff(text) {
-  clearInterval(beat); recorders.forEach(drop); recorders = [];
-  stream?.getTracks().forEach(t => { t.onended = null; t.stop(); }); stream = null;
-  $("camera").textContent = "Turn on webcam"; $("view").srcObject = null;
-  if (text) $("livetext").textContent = text;
-  if (text && text !== "Webcam off.") status(text, "bad");
+function cameraOff(c, text) {
+  c.recorders.forEach(drop); c.recorders = [];
+  c.stream?.getTracks().forEach(t => { t.onended = null; t.stop(); }); c.stream = null;
+  if (!front.stream && !behind.stream) clearInterval(beat);
+  $(c.key).textContent = c.off; $("view" + c.n).srcObject = null; $("view" + c.n).hidden = c === behind; $("expo" + c.n).hidden = true;
+  if (text) { $("livetext" + c.n).textContent = text; if (!text.endsWith("off.")) status(text, "bad"); }
   setup();
 }
-async function cameraOn(id = load("camera", "")) {
-  cameraOff();
-  if (!TYPE || !navigator.mediaDevices) return cameraOff("This browser can't record a webcam. Open the page in Edge.");
-  const want = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } };
+async function cameraOn(c, id = load(c.key, "")) {
+  cameraOff(c);
+  if (!TYPE || !navigator.mediaDevices) return cameraOff(c, "This browser can't record a webcam. Open the page in Edge.");
+  const want = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } }, get = x => navigator.mediaDevices.getUserMedia({ video: x ? { ...want, deviceId: { exact: x } } : want });
+  const other = c === front ? behind : front, taken = other.stream?.getVideoTracks()[0].getSettings().deviceId;
   try {
+    const plugged = async () => (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+    if (c === behind) {
+      // Never film the same camera twice.
+      const free = (await plugged()).filter(d => d.deviceId && d.deviceId !== taken && d.deviceId !== load("camera", ""));
+      if (!free.length) return cameraOff(c, "No second camera found. Plug it in, then try again.");
+      if (!free.some(d => d.deviceId === id)) id = free[0].deviceId;
+    } else if (id && id === taken) cameraOff(other, "Second camera off.");
     let got;
-    try { got = await navigator.mediaDevices.getUserMedia({ video: { ...want, ...(id && { deviceId: { exact: id } }) } }); }
-    catch (e) { if (!id || e.name === "NotAllowedError") throw e; got = await navigator.mediaDevices.getUserMedia({ video: want }); }
-    stream = got;
+    try { got = await get(id); } catch (e) { if (c === behind || !id || e.name === "NotAllowedError") throw e; got = await get(""); }
+    c.stream = got;
     const track = got.getVideoTracks()[0], set = track.getSettings();
-    track.onended = () => cameraOff("The webcam stopped. Check its cable, then turn it on again.");
-    store("camera", set.deviceId ?? "");
-    $("view").srcObject = got; $("camera").textContent = "Turn off webcam";
-    $("livetext").textContent = "Fit your whole body and the club in view, from setup to finish.";
-    log(`webcam ${track.label}, ${set.width}x${set.height} at ${Math.round(set.frameRate ?? 0)}, ${TYPE}`);
-    const list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
-    $("cameras").replaceChildren(...list.map(d => new Option(d.label || "Webcam", d.deviceId, false, d.deviceId === set.deviceId)));
-    $("cameras").hidden = list.length < 2;
-    $("expo").hidden = !track.getCapabilities?.().exposureTime;
-    if (exposure !== null) expose();
-    record(); beat = setInterval(turnOver, 250); setup();
-    Swing.ready().catch(e => log("body tracking: " + e.message));
+    track.onended = () => cameraOff(c, `The ${c === front ? "webcam" : "second camera"} stopped. Check its cable, then turn it on again.`);
+    store(c.key, set.deviceId ?? "");
+    $("view" + c.n).hidden = false; $("view" + c.n).srcObject = got; $(c.key).textContent = c.on; $("livetext" + c.n).textContent = c.hint;
+    log(`${c.key} ${track.label}, ${set.width}x${set.height} at ${Math.round(set.frameRate ?? 0)}, ${TYPE}`);
+    const list = await plugged(), pick = $("cameras" + c.n);
+    pick.replaceChildren(...list.map(d => new Option(d.label || "Webcam", d.deviceId, false, d.deviceId === set.deviceId))); pick.hidden = list.length < 2;
+    $("expo" + c.n).hidden = !track.getCapabilities?.().exposureTime;
+    if (c.exposure !== null) expose(c);
+    clearInterval(beat); beat = setInterval(turnOver, 250); record(c); setup();
+    if (c === front) Swing.ready().catch(e => log("body tracking: " + e.message));
   } catch (e) {
-    log("webcam: " + e.name + " " + e.message);
-    cameraOff(e.name === "NotAllowedError" ? "Edge blocked the webcam. Click the camera icon in the address bar, allow it, then try again."
+    log(c.key + ": " + e.name + " " + e.message);
+    cameraOff(c, e.name === "NotAllowedError" ? "Edge blocked the webcam. Click the camera icon in the address bar, allow it, then try again."
       : e.name === "NotFoundError" ? "No webcam found. Plug it in, then try again."
-      : e.name === "NotReadableError" ? "Another app is using the webcam. Close it, then try again." : "Couldn't start the webcam: " + e.message);
+      : e.name === "NotReadableError" ? "That camera couldn't start. Close other apps that use it, or plug it into a different USB port." : "Couldn't start the webcam: " + e.message);
   }
 }
-function expose() {
-  const track = stream?.getVideoTracks()[0], can = track?.getCapabilities?.().exposureTime;
-  $("exposure").value = exposure;
-  if (can) track.applyConstraints({ advanced: [{ exposureMode: "manual", exposureTime: Math.min(can.max, Math.max(can.min, 10000 * 2 ** exposure)) }] }).catch(e => log("exposure: " + e.message));
+function expose(c) {
+  const track = c.stream?.getVideoTracks()[0], can = track?.getCapabilities?.().exposureTime;
+  $("exposure" + c.n).value = c.exposure;
+  if (can) track.applyConstraints({ advanced: [{ exposureMode: "manual", exposureTime: Math.min(can.max, Math.max(can.min, 10000 * 2 ** c.exposure)) }] }).catch(e => log("exposure: " + e.message));
 }
-$("exposure").oninput = e => { exposure = +e.target.value; store("exposure", exposure); expose(); };
-$("camera").onclick = () => stream ? cameraOff("Webcam off.") : cameraOn();
-$("cameras").onchange = e => cameraOn(e.target.value);
+for (const c of [front, behind]) {
+  $("exposure" + c.n).oninput = e => { c.exposure = +e.target.value; store("exposure" + c.n, c.exposure); expose(c); };
+  $("cameras" + c.n).onchange = e => cameraOn(c, e.target.value);
+}
+$("camera").onclick = async () => {
+  if (front.stream) return cameraOff(front, "Webcam off.");
+  await cameraOn(front);
+  // Bring the second camera back if it was in use last time.
+  if (front.stream && load("second", false) && !behind.stream) await cameraOn(behind);
+};
+$("camera2").onclick = async () => {
+  if (behind.stream) { store("second", false); return cameraOff(behind, "Second camera off."); }
+  await cameraOn(behind); store("second", !!behind.stream);
+};
 
 // ---------- Saving to a folder ----------
 // The folder is the main copy. Each time the page opens it writes new files, so nothing saved earlier is overwritten.
@@ -447,9 +500,9 @@ function showSaving(problem) {
   $("folder").textContent = allowed ? "Change folder" : folder ? "Allow saving" : "Choose folder";
   setup();
 }
-const COLUMNS = ["at", "club", "practice", "doubtful", "ballSpeed", "clubSpeed", "launch", "direction", "face", "path", "attack", "spin", "spinAxis", "spinMeasured", "backMs", "downMs", "feet", "id", "video", "videoFrom", "session", "phase", "focus", "drill", "mark", "excluded"];
-const HEADS = "time,club,no_ball_read,no_club_read,ball_speed_mps,club_speed_mps,launch_deg,direction_deg,face_deg,path_deg,attack_deg,spin_rpm,spin_axis_deg,spin_measured,backswing_ms,downswing_ms,r10_to_ball_ft,r10_shot_id,video_file,swing_starts_at_s,visit,part,swing_change,drill,strike_mark,left_out";
-const WORDS = new Set(["at", "club", "video", "session", "phase", "focus", "drill", "mark"]);
+const COLUMNS = ["at", "club", "practice", "doubtful", "ballSpeed", "clubSpeed", "launch", "direction", "face", "path", "attack", "spin", "spinAxis", "spinMeasured", "backMs", "downMs", "feet", "id", "video", "videoFrom", "session", "phase", "focus", "drill", "mark", "excluded", "video2", "videoFrom2"];
+const HEADS = "time,club,no_ball_read,no_club_read,ball_speed_mps,club_speed_mps,launch_deg,direction_deg,face_deg,path_deg,attack_deg,spin_rpm,spin_axis_deg,spin_measured,backswing_ms,downswing_ms,r10_to_ball_ft,r10_shot_id,video_file,swing_starts_at_s,visit,part,swing_change,drill,strike_mark,left_out,video_behind_file,behind_starts_at_s";
+const WORDS = new Set(["at", "club", "video", "session", "phase", "focus", "drill", "mark", "video2"]);
 const csvText = list => [HEADS, ...list.map(s => COLUMNS.map(c => s[c] ?? "").join(","))].join("\r\n") + "\r\n";
 function csvShots(text) {
   const [head, ...rows] = text.trim().split(/\r?\n/), names = HEADS.split(","), keys = head.split(",").map(h => COLUMNS[names.indexOf(h)]);

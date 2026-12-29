@@ -113,5 +113,13 @@ const Swing = (() => {
       line(at(0), "#56b4e9", "Front foot", canvas.height - 60); line(body, "#e69f00", "Your body", 80);
     } finally { shut(v); }
   }
-  return { ready, review, paint, median };
+  async function wide(canvas, blob, t) {
+    const v = await open(blob), g = canvas.getContext("2d");
+    try {
+      await goto(v, Math.max(0, Math.min(t, v.duration - 0.03)));
+      const w = v.videoWidth * 0.75, h = canvas.width / w * v.videoHeight;
+      g.drawImage(v, (v.videoWidth - w) / 2, 0, w, v.videoHeight, 0, (canvas.height - h) / 2, canvas.width, h);
+    } finally { shut(v); }
+  }
+  return { ready, review, wide, paint, median };
 })();
