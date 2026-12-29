@@ -5,3 +5,7 @@ A practice page for irons. It records shots from a Garmin R10 over Web Bluetooth
 To let the browser remember the R10, set `edge://flags/#enable-web-bluetooth-new-permissions-backend` to Enabled.
 
 The R10 protocol code is ported from [tenover](https://github.com/divotmaker/10over) by Eric Thill, used under the MIT License (full text at the top of `index.html`). Not affiliated with or endorsed by Garmin.
+
+## Test version
+
+`next/` holds version 0.6, with coaching: a guided visit, swing drills, and a review of each swing from the webcam video. Body tracking runs in the browser with MediaPipe Pose (Apache 2.0), and no video leaves the PC.
