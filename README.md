@@ -1,0 +1,7 @@
+# Iron Coach
+
+A practice page for irons. It records shots from a Garmin R10 over Web Bluetooth, films each swing with a webcam and replays it in slow motion. It runs in Edge or Chrome on Windows. Shots and videos stay on the PC.
+
+To let the browser remember the R10, set `edge://flags/#enable-web-bluetooth-new-permissions-backend` to Enabled.
+
+The R10 protocol code is ported from [tenover](https://github.com/divotmaker/10over) by Eric Thill, used under the MIT License (full text at the top of `index.html`). Not affiliated with or endorsed by Garmin.
