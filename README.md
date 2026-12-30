@@ -8,4 +8,4 @@ The R10 protocol code is ported from [tenover](https://github.com/divotmaker/10o
 
 ## Test version
 
-`next/` holds version 0.10, with coaching: a guided visit, swing drills, and a review of each swing from the webcam video, with an optional second camera behind the hands. Body tracking runs in the browser with MediaPipe Pose (Apache 2.0), and no video leaves the PC.
+`next/` holds version 0.11, built around five throw-the-club drills. Each drill has a moving demo, and every swing is checked against its drill from the webcam video and the R10. A second camera behind the hands is optional. Body tracking runs in the browser with MediaPipe Pose (Apache 2.0), and no video leaves the PC.

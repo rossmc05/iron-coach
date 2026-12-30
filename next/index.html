@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="../icon.svg">
-<title>Iron Coach 0.10 test</title>
+<title>Iron Coach 0.11 test</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header>
-  <nav aria-label="Pages"><button data-page="practice" aria-current="page">Practice</button><button data-page="swing">Your swing</button><button data-page="shots">Shots and video</button></nav>
+  <nav aria-label="Pages"><button data-page="practice" aria-current="page">Drills</button><button data-page="shots">Shots and video</button></nav>
   <div id="status" role="status"></div>
   <label>Club <select id="club"></select></label>
 </header>
@@ -19,30 +19,24 @@
 </section>
 
 <main id="practice">
-  <div id="cue"></div>
+  <div id="steps" role="group" aria-label="Drills"></div>
   <div id="stage">
-    <div id="result"><div id="number"></div><div id="verdict"></div><div id="check"></div></div>
-    <div id="guide"></div>
+    <section id="show">
+      <canvas id="demo" width="960" height="590" role="img" aria-label="Moving demo of the drill"></canvas>
+      <div id="cue"></div>
+    </section>
+    <section id="you">
+      <div class="frame"><canvas id="still" width="960" height="590" hidden></canvas><video id="mirror" autoplay muted playsinline hidden></video><div id="nothing">Your swing shows here</div><span id="yours"></span></div>
+      <div id="verdict" role="status"></div>
+      <div id="fix"></div>
+    </section>
   </div>
-  <div id="count"><div id="markers"></div><div id="tally"></div></div>
-  <div class="bar" id="actions"><button id="skip"></button><button id="leave">Leave out the last shot</button><button id="again" hidden>Start another visit</button></div>
-</main>
-
-<main id="swing" hidden>
-  <h1 id="focus"></h1><p id="why"></p>
-  <div class="pair">
-    <figure><figcaption id="wascap"></figcaption><canvas id="was" width="620" height="720"></canvas></figure>
-    <figure><figcaption id="iscap"></figcaption><canvas id="is" width="620" height="720"></canvas></figure>
-    <div>
-      <div class="bar" id="parts" role="group" aria-label="Moment in the swing"><button data-part="setup">Setup</button><button data-part="top">Top</button><button data-part="hit">Impact</button><button data-part="finish">Finish</button></div>
-      <div class="bar" id="views" role="group" aria-label="Camera"><button data-view="front">From the front</button><button data-view="behind">From behind</button></div>
-      <p id="viewnote" class="dim" hidden>This view is for you to look at. The app doesn't judge it yet.</p>
-      <div id="drill"></div>
-    </div>
+  <div id="count"><div id="markers"></div><div id="tally"></div><button id="onward" hidden></button></div>
+  <div id="more">
+    <section><h2 id="name"></h2><p id="why" class="dim"></p><p id="kit"></p><ol id="how"></ol></section>
+    <section><h2>What it checked</h2><ul id="checks"></ul>
+      <div class="bar"><button id="watchit" hidden>Watch it back</button><button id="leave" hidden>Leave out the last swing</button><button id="speak"></button></div></section>
   </div>
-  <h2>Every swing change, visit by visit</h2>
-  <div class="wrap"><table id="review"></table></div>
-  <p id="watch"></p><p id="reviewing" class="dim"></p>
 </main>
 
 <main id="shots" hidden>
@@ -64,7 +58,8 @@
 </main>
 <script src="r10.js"></script>
 <script src="swing.js"></script>
-<script src="coach.js"></script>
+<script src="drills.js"></script>
+<script src="demo.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

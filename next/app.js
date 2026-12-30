@@ -1,12 +1,12 @@
 "use strict";
-const VERSION = "0.10 test";
+const VERSION = "0.11 test";
 const $ = id => document.getElementById(id);
 const make = (tag, text, look) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (look) e.className = look; return e; };
 // This version keeps its own copy of everything, and starts from what 0.5 already had.
 const store = (k, v) => { try { localStorage.setItem("iron6-" + k, JSON.stringify(v)); return true; } catch { return false; } };
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem("iron6-" + k) ?? localStorage.getItem("iron-" + k)) ?? d; } catch { return d; } };
-let shots = load("shots", []), reviews = load("reviews", {}), skips = load("skips", {}), club = load("club", "7 iron"), feet = load("feet", 7);
-let device = null, remembered = false, wanted = false, live = null, lines = [], mine = [];
+let shots = load("shots", []), reviews = load("reviews", {}), chosen = load("drill", null), speak = load("speak", true), club = load("club", "7 iron"), feet = load("feet", 7);
+let page = "practice", device = null, remembered = false, wanted = false, live = null, lines = [], mine = [];
 
 const stamp = (d = new Date()) => d.toLocaleString("sv").replace(" ", "T");
 const fileStamp = () => stamp().replaceAll(":", "").replace("T", "-");
@@ -16,42 +16,37 @@ function status(text, look = "") { if ($("status").textContent !== text) $("stat
 const stayAwake = () => { if (wanted && document.visibilityState === "visible") navigator.wakeLock?.request("screen").catch(() => {}); };
 document.addEventListener("visibilitychange", stayAwake);
 
-// ---------- The visit ----------
-const HOURS = 3600e3;
-let session = null;
-const today = () => shots.filter(s => session && s.session === session && s.club === club);
-// Coming back within two hours carries on the same visit, even after a reload.
-function findSession() {
-  const last = shots.findLast(s => s.session);
-  session = last && Date.now() - new Date(last.at) < 2 * HOURS && !(skips[last.session] ?? []).includes("ended") ? last.session : null;
-}
-// Until the folder is open, an older baseline may exist that this browser hasn't seen.
-const waiting = () => !allowed && !!window.showDirectoryPicker;
-function where() {
-  const base = Coach.baseline(shots, club), list = today();
-  if (base.need > 0) return waiting() ? { name: "folder", n: 0, size: 0, base, list } : { name: "baseline", n: base.shots.length, size: 20, base, list };
-  return { ...Coach.phaseOf(list, skips[session] ?? []), base, list };
-}
+// ---------- Swings ----------
+// The drill you picked, or the first one you haven't learned yet.
+const drillNow = () => Drills.byId(chosen) ?? Drills.current(shots, goodReviews());
+const day = () => stamp().slice(0, 10);
 function hit(shot) {
-  const latest = shots.findLast(s => s.session === session);
-  if (session && latest && Date.now() - new Date(latest.at) >= 2 * HOURS) session = null;
-  const w = where(), s = { at: stamp(), club, feet, ...shot };
-  if (w.name === "folder") s.phase = "early"; // hit before the history was open, so it can't be placed in a visit
-  else {
-    session ??= fileStamp(); s.session = session; s.phase = w.name === "done" ? "extra" : w.name;
-    if (w.base.need <= 0) { const p = Coach.next(shots, reviews, club, session); s.focus = p.focus; if (s.phase === "drill") s.drill = drillNow(w, p).name; }
-  }
+  const s = { at: stamp(), club, feet, ...shot }, d = drillNow();
   // Speeds no iron swing gives are misreads. They stay in the files but don't count.
   if (s.ballSpeed && s.clubSpeed && s.ballSpeed / s.clubSpeed > 1.55) s.excluded = true;
+  // A drill with a ball counts each ball the R10 saw. Anything else is kept, but not judged.
+  if (d.ball && s.ballSpeed && s.clubSpeed && !s.doubtful) { s.phase = "throw"; s.drill = d.id; s.session = day(); }
+  else if (s.ballSpeed && !d.ball) status(`${d.name} has no ball. Pick drill 3, 4 or 5 to hit one.`, "bad");
   log("shot " + JSON.stringify(s)); shots.push(s); mine.push(s); keep(); saveSoon(0); draw();
-  if (!s.doubtful) keepClip(s);
+  if (s.phase || (d.ball && !s.doubtful && s.ballSpeed)) keepClip(s);
 }
+// Drills without a ball: the webcam notices the swing by itself.
+let watching = false;
+setInterval(async () => {
+  const d = drillNow();
+  if (watching || working || d.ball || page !== "practice" || !front.stream || front.focusing) return;
+  watching = true;
+  try {
+    const at = await Swing.watch($("view"), d.hand === "left");
+    if (at !== null && drillNow() === d) {
+      const s = { at: stamp(), club, feet, id: Math.floor(Date.now() % 1e8), practice: true, doubtful: false, phase: "throw", drill: d.id, session: day() };
+      log("swing seen for " + d.id); shots.push(s); mine.push(s); keep(); draw(); keepClip(s, at * 1000 - 900);
+    }
+  } catch (e) { log("watching: " + e.message); }
+  watching = false;
+}, 90);
 function keep() { if (!store("shots", shots.slice(-3000)) | !store("reviews", reviews)) status("The browser's storage is full. Choose a folder to keep saving.", "bad"); }
 function change(s, what) { Object.assign(s, what); if (!mine.includes(s)) mine.push(s); keep(); saveSoon(0); draw(); }
-function drillNow(w, p) {
-  const mark = w.list.find(s => s.mark)?.mark;
-  return Coach.MARKS[mark] && w.n < 5 ? Coach.MARKS[mark] : { ...p.plan, change: p.change };
-}
 
 // ---------- Reading the swing in each video ----------
 let jobs = [], working = false;
@@ -66,155 +61,85 @@ async function work() {
   while (jobs.length) {
     // Leave the PC free while the R10 is reading a shot.
     if (live && (live.session.state === 3 || live.session.state === 4) && performance.now() - swingAt < 10000) { await new Promise(r => setTimeout(r, 500)); continue; }
-    const s = jobs.shift(), left = jobs.length;
-    $("reviewing").textContent = `Reading your swing from the ${s.at.slice(11, 16)} video${left ? `, ${left} more to go` : ""}…`;
+    const s = jobs.shift();
     try {
       const blob = await clipOf(s);
       if (!blob) continue;
-      const t = performance.now(); reviews[s.video] = await Swing.review(blob, s.videoFrom ?? 0);
+      const t = performance.now(); while (watching) await new Promise(r => setTimeout(r, 20));
+      reviews[s.video] = await Swing.review(blob, s.videoFrom ?? 0, Drills.byId(s.drill)?.hand === "left");
       log(`swing ${s.video} read in ${((performance.now() - t) / 1000).toFixed(1)} s ${JSON.stringify(reviews[s.video])}`);
     } catch (e) { reviews[s.video] = { problem: e.message }; log(`swing ${s.video}: ${e.message}`); }
-    swingsChanged = true; keep(); saveSoon(1000); draw();
+    swingsChanged = true; keep(); saveSoon(1000); draw(); tell(s);
   }
-  $("reviewing").textContent = ""; working = false; draw();
+  working = false; draw();
 }
-function reviewBaseline() { for (const s of Coach.baseline(shots, club).shots) reviewSoon(s, false); }
-const seen = s => { const r = reviews[s.video]; return r && !r.problem ? r : null; };
 const goodReviews = () => Object.fromEntries(Object.entries(reviews).filter(([, r]) => !r.problem));
 
-// ---------- Practice page ----------
-const mphOf = s => Math.round(s.ballSpeed * Coach.MPH);
-const steps = d => { const o = make("ol"); o.append(...d.steps.map(t => make("li", t))); return o; };
-function faceGrid(w) {
-  const box = make("div", null, "face"), set = w.list.find(s => s.mark)?.mark;
-  for (const [id, text] of [["high", "High"], ["centre", "Centre"], ["low", "Low"], ["heel", "Heel"], ["scattered", "All over"], ["toe", "Toe"], ["mat", "Hit the mat first"]]) {
-    const b = make("button", text); b.setAttribute("aria-pressed", set === id);
-    b.onclick = () => { const list = w.list.filter(s => s.phase === "marks"); list.forEach(s => { s.mark = id; if (!mine.includes(s)) mine.push(s); }); keep(); saveSoon(0); draw(); };
-    box.append(b);
-  }
-  return box;
+// ---------- Drills page ----------
+// Reads the one thing to fix out loud, so you can stay on the mat.
+let told = "";
+function tell(s) {
+  if (!speak || !window.speechSynthesis || s !== lastRep() || told === s.video) return;
+  told = s.video;
+  const j = reviews[s.video]?.problem ? null : Drills.judge(s, reviews[s.video]), text = j ? j.say : "I couldn't see that swing.";
+  if (!text) return;
+  const done = Drills.progress(shots, goodReviews(), s.drill), u = new SpeechSynthesisUtterance(text + (j?.ok && done.now ? ` That's ${done.good} of 5. You're ready for the next drill.` : ""));
+  u.voice = speechSynthesis.getVoices().find(v => v.localService && v.lang.startsWith("en")) ?? null; // a voice on this PC, so nothing goes online
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
 }
-function verdict(s, w, p) {
-  // During a swing drill the swing is what counts. Otherwise it's how solid the strike was.
-  const c = Coach.CHANGES.find(c => c.id === s.focus) ?? p?.change, r = seen(s), v = c?.value(s, r), known = Number.isFinite(v);
-  const swing = !c ? null : known && c.byVisit ? { text: `About ${c.show(v)} at the top`, detail: `Goal for the visit: ${c.target}` } : known ? { ok: c.pass(v), text: c.pass(v) ? c.yes : c.no, detail: `${c.show(v)}, goal ${c.target}` }
-    : reviews[s.video]?.problem ? { text: "Couldn't read that swing" } : s.video || front.stream ? { text: "Reading your swing…" } : { text: "Turn on the webcam to check your swing" };
-  const solid = w.base.line ? Coach.solid(s, w.base) : null;
-  return { swing, solid, drill: s.phase === "drill" && !Object.values(Coach.MARKS).some(d => d.name === s.drill) };
-}
+const lastRep = () => shots.findLast(s => s.drill === drillNow().id && s.phase === "throw" && !s.excluded && s.at.slice(0, 10) === day());
+let painted = "", shownDrill = "";
 function practice() {
-  const w = where(), ready = w.base.need <= 0, p = ready ? Coach.next(shots, goodReviews(), club, session) : null;
-  const s = w.list.findLast(Coach.counts), guide = $("guide"), d = p && drillNow(w, p), last = w.list.at(-1);
-  const cue = { folder: folder ? "Click Allow saving first" : "Choose your folder first", baseline: "Hit your normal shots", warm: "Warm up with easy swings", marks: "Mark the clubface and hit five", drill: d?.cue ?? d?.name, scored: p?.change.cue, done: "Visit done" }[w.name];
-  $("cue").textContent = cue;
-  guide.replaceChildren();
-  if (w.name === "baseline") guide.append(make("h2", `Baseline for your ${club}`), make("p", "Hit 20 normal shots so the app can learn your usual swing. Nothing is scored."));
-  if (w.name === "marks") {
-    guide.append(make("h2", w.n ? "Where are most of the marks?" : "Rub dry-erase marker on the clubface"), ...(w.n ? [faceGrid(w)] : [make("p", "The ball leaves a mark where it hits. After five shots, tap where most of them are.")]));
-  } else if (w.name === "drill") {
-    if (!w.n && !w.list.some(s => s.mark) && w.list.some(s => s.phase === "marks")) guide.append(make("h2", "Where are most of the marks?"), faceGrid(w));
-    else guide.append(make("h2", d.name), steps(d));
-  } else if (w.name === "done") guide.append(...summary(w, p));
-  $("stage").className = guide.childNodes.length ? "split" : "";
-  const num = $("number"), ver = $("verdict"), chk = $("check");
-  num.replaceChildren(); ver.textContent = ""; chk.textContent = ""; ver.className = chk.className = "";
-  if (s) {
-    const v = verdict(s, w, p), mark = ok => ok ? "✓ " : "▼ ", look = ok => ok === undefined || ok === null ? "" : ok ? "good" : "low";
-    num.append(String(mphOf(s)), " ", make("small", "mph"));
-    const hitText = v.solid === null ? "" : mark(v.solid) + (v.solid ? "Solid" : "Not solid"), swingText = v.swing ? (v.swing.ok === undefined ? "" : mark(v.swing.ok)) + v.swing.text : "";
-    if (v.drill) { ver.textContent = swingText; ver.className = look(v.swing?.ok); chk.textContent = v.swing?.detail ?? ""; }
-    else { ver.textContent = hitText; ver.className = look(v.solid); if (["drill", "scored", "extra"].includes(s.phase)) { chk.textContent = swingText; chk.className = look(v.swing?.ok); } }
-  } else num.append(make("small", ready || w.name === "baseline" ? "Hit a shot to start" : "Your baseline is in there"));
-  const phase = w.list.filter(x => x.phase === (w.name === "done" ? "scored" : w.name) && Coach.counts(x)), size = w.name === "done" ? phase.length : w.size;
-  $("markers").replaceChildren(...Array.from({ length: Math.min(size, 20) }, (_, i) => {
-    const x = phase[i]; if (!x) return make("i", "–");
-    const v = verdict(x, w, p), ok = x.phase === "scored" ? v.solid : v.drill ? v.swing?.ok : undefined;
-    const m = make("i", ok === undefined || ok === null ? "•" : ok ? "✓" : "▼", ok === undefined || ok === null ? "hit" : ok ? "good" : "low"); m.title = mphOf(x) + " mph"; return m;
+  const d = drillNow(), good = goodReviews(), p = Drills.progress(shots, good, d.id), s = lastRep(), i = Drills.LIST.indexOf(d);
+  $("steps").replaceChildren(...Drills.LIST.map((x, n) => {
+    const b = make("button", null), q = Drills.progress(shots, good, x.id); b.append(make("b", q.learned ? "✓" : String(n + 1)), " " + x.name);
+    if (x === d) b.setAttribute("aria-current", "step"); b.onclick = () => { b.blur(); pick(x.id); }; return b;
   }));
-  $("tally").textContent = !size ? "" : w.name === "scored" || w.name === "done" ? `${phase.filter(x => Coach.solid(x, w.base)).length} of ${phase.length} solid` : `${w.n} of ${w.size}`;
-  $("skip").hidden = !["warm", "marks", "drill", "scored"].includes(w.name); $("skip").textContent = { warm: "Skip the warm-up", marks: "Skip the marks", drill: "Go to scored shots", scored: "Finish now" }[w.name] ?? "";
-  $("leave").hidden = !last; $("leave").textContent = last?.excluded ? "Count the last shot" : "Leave out the last shot";
-  $("again").hidden = w.name !== "done";
-}
-function summary(w, p) {
-  const scored = w.list.filter(s => s.phase === "scored" && Coach.counts(s)), good = scored.filter(s => Coach.solid(s, w.base)).length, out = [];
-  const pending = scored.some(s => s.video && !reviews[s.video]);
-  if (scored.length) {
-    const c = Coach.compare(good, scored.length, w.base);
-    out.push(make("h2", `${good} of ${scored.length} solid`), make("p", c === "same" ? "That's about the same as your baseline so far." : c === "better" ? "That's better than your baseline, by more than luck." : "That's below your baseline today. One visit can do that."));
-    const r = Coach.rate(p.change, scored, goodReviews()), b = p.start[p.focus];
-    out.push(make("p", pending ? "Still reading your swings…" : r.n ? p.change.byVisit ? `${p.change.name}: your typical swing was ${p.change.show(r.typical)}. Baseline was ${p.change.show(b.typical)}, and the goal is ${p.change.target}.` : `${p.change.name}: ${r.good} of ${r.n} met the goal. Baseline was ${b.good} of ${b.n}.` : "There were no swing videos to check."));
-    const k = Coach.contact(shots, club, w.base);
-    out.push(make("p", k.n < 30 ? `${k.good} of your last ${k.n} scored shots were solid. Contact is learned at 26 of 30.` : k.good >= 26 ? `${k.good} of your last 30 were solid. You've learned solid contact with this club.` : `${k.good} of your last 30 were solid. You need 26.`));
-  } else out.push(make("p", "No scored shots this visit. Everything you hit is saved."));
-  if (!pending) { const n = Coach.next(shots, goodReviews(), club); out.push(make("p", `Next visit: ${n.change.name}, with the ${n.plan.name.toLowerCase()}.`)); }
-  return out;
-}
-$("skip").onclick = () => {
-  const w = where(); session ??= fileStamp();
-  (skips[session] ??= []).push(w.name); store("skips", skips); $("skip").blur(); draw();
-};
-$("leave").onclick = () => { const s = today().at(-1); if (s) change(s, { excluded: !s.excluded }); $("leave").blur(); };
-$("again").onclick = () => { if (session) { (skips[session] ??= []).push("ended"); store("skips", skips); } session = null; $("again").blur(); draw(); };
-
-// ---------- Your swing page ----------
-let part = null, painted = "";
-function swingPage() {
-  const base = Coach.baseline(shots, club), good = goodReviews();
-  if (base.need > 0) {
-    $("focus").textContent = "Your swing review starts after the baseline"; $("why").textContent = waiting() ? "Open your folder first, so the app can find your baseline." : `Hit ${base.need} more normal shots with your ${club}.`;
-    document.querySelector(".pair").hidden = true; $("review").replaceChildren(); $("watch").textContent = ""; return;
+  if (shownDrill !== d.id) {
+    shownDrill = d.id; film = performance.now();
+    $("name").textContent = d.name; $("cue").textContent = d.cue; $("kit").textContent = d.kit; $("why").textContent = d.why;
+    $("how").replaceChildren(...d.steps.map(t => make("li", t)));
   }
-  document.querySelector(".pair").hidden = false;
-  const p = Coach.next(shots, good, club), c = p.change, all = Coach.sessions(shots, club).filter(s => s.scored.length), sofar = all.slice(-4);
-  $("focus").textContent = c.name; $("why").textContent = p.why;
-  part ??= c.part;
-  for (const b of $("parts").children) b.setAttribute("aria-pressed", b.dataset.part === part);
-  for (const b of $("views").children) b.setAttribute("aria-pressed", b.dataset.view === view);
-  $("viewnote").hidden = view === "front";
-  $("drill").replaceChildren(make("h2", p.plan.name), steps(p.plan), make("p", `${c.means} Goal: ${c.target}.`));
-  const row = (x, now) => {
-    const tr = make("tr", null, now ? "now" : ""), first = make("td"); first.append(make("b", x.name), make("small", x.means)); tr.append(first);
-    const cell = r => make("td", r.n ? `${x.show(r.typical)}${x.byVisit ? "" : ` (${r.good} of ${r.n})`}` : "–");
-    tr.append(cell(p.start[x.id]), ...sofar.map(s => cell(Coach.rate(x, s.scored, good))), make("td", x.target)); return tr;
-  };
-  const head = make("tr"); head.append(make("th", "Typical swing (how many met the goal)"), make("th", "Baseline"), ...sofar.map(s => make("th", s.id === session ? "Today" : s.id.slice(0, 10))), make("th", "Goal"));
-  $("review").replaceChildren(head, ...Coach.CHANGES.map(x => row(x, x === c)));
-  const recent = all.at(-1), moved = recent ? Coach.drift(recent.list, base, good).filter(w => w.moved) : [];
-  const stances = recent ? recent.list.map(seen).filter(Boolean).map(r => r.stance) : [], was = Coach.median(base.shots.map(seen).filter(Boolean).map(r => r.stance));
-  const shifted = stances.length > 4 && was && Math.abs(Coach.median(stances) / was - 1) > 0.15;
-  $("watch").textContent = shifted ? "The camera looks closer or farther than at your baseline, or your stance has changed. Put it back in the same spot so the comparisons are fair."
-    : moved.length ? `Something else has changed since your baseline: ${moved.map(m => m.name.toLowerCase()).join(" and ")}. If it stays that way, spend five shots on ${Coach.STEADY.name.toLowerCase()}: ${Coach.STEADY.steps.join(" ")}`
-    : recent ? "Your head and hip movement are still steady, so leave those alone." : "After your first scored visit, each visit gets its own column here.";
-  pictures(base, all, c);
+  const r = s && reviews[s.video], j = s && Drills.judge(s, r?.problem ? null : r), reading = s && !r && (s.video || front.stream);
+  const v = $("verdict");
+  v.className = !j || reading || j.ok === null ? "" : j.ok ? "good" : "low";
+  v.textContent = !s ? (!front.stream ? "Turn on the webcam to start" : d.ball ? (wanted ? "Hit one when you're ready" : "Connect the R10 to start") : "Swing when you're ready")
+    : reading ? "Reading your swing…" : j.ok === null ? "Couldn't read that one" : j.ok ? "✓ Good throw" : "▼ " + j.miss.text;
+  $("fix").textContent = !s || reading ? "" : j.ok === null ? (r?.problem ? "Stand so your whole body is in the picture, then try again." : "It won't count. Try another.") : j.fix;
+  $("checks").replaceChildren(...(s && !reading ? j.checks : []).map(c => {
+    const li = make("li", null, c.ok === null ? "" : c.ok ? "good" : "low"); li.append(make("b", (c.ok === null ? "– " : c.ok ? "✓ " : "▼ ") + c.text), make("span", `${c.by}${c.detail ? ": " + c.detail : ""}`)); return li;
+  }));
+  $("markers").replaceChildren(...Array.from({ length: Drills.OF }, (_, n) => { const ok = p.last[n]; return make("i", ok === undefined ? "–" : ok ? "✓" : "▼", ok === undefined ? "" : ok ? "good" : "low"); }));
+  $("tally").textContent = p.now ? "You've got this one" : `${p.good} of ${Drills.OF}. Get ${Drills.NEED} to move on.`;
+  $("onward").hidden = !(p.learned && Drills.LIST[i + 1]); $("onward").className = p.now ? "go" : ""; $("onward").textContent = "Next: " + (Drills.LIST[i + 1]?.name ?? "");
+  $("leave").hidden = !s; $("leave").textContent = "Leave out the last swing";
+  // Until there is a swing to show, show the live picture so you can place yourself in it.
+  const picture = s && r && !r.problem && r.throwAt; $("still").hidden = !picture; $("mirror").hidden = !!picture || !front.stream; $("nothing").hidden = !!picture || !!front.stream;
+  if (front.stream && $("mirror").srcObject !== front.stream) $("mirror").srcObject = front.stream;
+  $("yours").textContent = picture ? "Your last swing" : front.stream ? "Your webcam. Fit your whole body in." : "Your swing"; $("watchit").hidden = !picture;
+  if (picture) paintSwing(s, r, j, d);
 }
-// The moment is found in the front video, then the same moment is shown from behind.
-let view = "front";
-async function pictures(base, all, c) {
-  const fromBehind = view === "behind", usable = s => seen(s) && (!fromBehind || s.video2);
-  const typical = list => { const v = list.filter(s => usable(s) && Number.isFinite(c.value(s, seen(s)))), m = Coach.median(v.map(s => c.value(s, seen(s)))); return v.sort((a, b) => Math.abs(c.value(a, seen(a)) - m) - Math.abs(c.value(b, seen(b)) - m))[0]; };
-  const best = visit => visit && typical(visit.scored.some(usable) ? visit.scored : visit.list);
-  const recent = all.findLast(s => s.list.some(usable)), first = fromBehind ? all.find(s => s.list.some(usable)) : null;
-  const a = fromBehind ? (first !== recent ? best(first) : null) : typical(base.shots), b = best(recent), key = [view, part, a?.video, b?.video, allowed].join();
+async function paintSwing(s, r, j, d) {
+  const what = (j.miss ?? j.checks.find(c => c.need)).id, shown = what === "solid" ? d.need[0] : what, ok = j.checks.find(c => c.id === shown)?.ok, key = [s.video, shown, allowed].join();
   if (key === painted) return;
   painted = key;
-  const rows = [[$("was"), $("wascap"), a, fromBehind ? "First visit with this camera" : "Baseline, a typical swing", fromBehind ? "Your first visit with the second camera shows here once you have two." : allowed ? "Your baseline swings are being read." : "Choose your folder to see your baseline swing."],
-    [$("is"), $("iscap"), b, recent?.id === session ? "Today, a typical swing" : "Last visit, a typical swing", fromBehind ? "Turn on the second camera, on the Shots and video page, to see this view." : "Your next visit shows here."]];
-  for (const [canvas, cap, s, name, none] of rows) {
-    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height); cap.textContent = s ? name : none;
-    if (!s) continue;
-    try {
-      const blob = await (fromBehind ? fileOf(s.video2) : clipOf(s)); if (painted !== key) return;
-      if (!blob) cap.textContent = "That video isn't in the folder.";
-      else if (fromBehind) await Swing.wide(canvas, blob, seen(s)[part] - s.videoFrom + s.videoFrom2); else await Swing.paint(canvas, blob, seen(s), part);
-    } catch (e) { cap.textContent = "That video couldn't be shown."; log("picture: " + e.message); }
-  }
+  try { const blob = await clipOf(s); if (!blob) { $("yours").textContent = "That video isn't in the folder."; return; } if (painted === key) await Swing.paint($("still"), blob, r, shown === "arm" ? "arm" : "body", ok); }
+  catch (e) { log("picture: " + e.message); }
 }
-for (const b of $("parts").children) b.onclick = () => { part = b.dataset.part; swingPage(); };
-for (const b of $("views").children) b.onclick = () => { view = b.dataset.view; swingPage(); };
+function pick(id) { chosen = id; store("drill", id); speechSynthesis?.cancel(); draw(); }
+$("onward").onclick = () => { $("onward").blur(); const n = Drills.LIST[Drills.LIST.indexOf(drillNow()) + 1]; if (n) pick(n.id); };
+$("leave").onclick = () => { $("leave").blur(); const s = shots.findLast(x => x === lastRep()); if (s) change(s, { excluded: true }); };
+$("watchit").onclick = () => { const s = lastRep(); $("watchit").blur(); document.querySelector('[data-page=shots]').click(); if (s) openClip(s); $("replaytext").scrollIntoView({ block: "start" }); };
+const showSpeak = () => { $("speak").textContent = speak ? "Voice on" : "Voice off"; $("speak").setAttribute("aria-pressed", speak); };
+$("speak").onclick = () => { speak = !speak; store("speak", speak); if (!speak) window.speechSynthesis?.cancel(); $("speak").blur(); showSpeak(); };
+showSpeak();
+// The demo plays all the time, or holds still at the throw if the PC asks for less motion.
+let film = performance.now(), slow = matchMedia("(prefers-reduced-motion: reduce)").matches;
+$("demo").onclick = () => { slow = !slow; film = performance.now(); };
+(function roll() { if (page === "practice" && shownDrill) Demo.draw($("demo"), shownDrill, slow ? Demo.throwAt(shownDrill) : (performance.now() - film) / 1000); requestAnimationFrame(roll); })();
 
 // ---------- Shots page ----------
-const one = v => v.toFixed(1), mph = v => one(v * Coach.MPH);
+const one = v => v.toFixed(1), mph = v => one(v * Drills.MPH);
 const side = v => v == null ? null : one(Math.abs(v)) + "° " + (v < 0 ? "left" : "right");
 const FIELDS = [
   ["Ball speed", s => s.ballSpeed && mph(s.ballSpeed) + " mph"], ["Club speed", s => s.clubSpeed && mph(s.clubSpeed) + " mph"],
@@ -224,12 +149,12 @@ const FIELDS = [
   ["Tempo", s => s.backMs && one(s.backMs / s.downMs) + " to 1"],
 ];
 function shotsPage() {
-  const shown = shots.filter(x => x.clubSpeed), s = shown.at(-1), strays = shots.length - shown.length;
+  const shown = shots.filter(x => x.clubSpeed || x.drill), s = shown.at(-1), strays = shots.length - shown.length;
   $("last").replaceChildren(...FIELDS.map(([name, f]) => { const v = s && f(s), d = make("div"); d.append(make("span", name), make("b", v || (s ? "Not read" : "--"), v ? "" : "none")); return d; }));
   $("title").textContent = `${shown.length} shot${shown.length === 1 ? "" : "s"}` + (strays ? `, ${strays} reading${strays > 1 ? "s" : ""} with no club hidden` : "");
   $("rows").replaceChildren(...shown.slice(-200).reverse().map(x => {
     const tr = make("tr", null, (x.practice ? "practice " : "") + (x.excluded ? "out " : "") + (x.video || x.video2 ? "clip" : ""));
-    const cells = [(x.video || x.video2 ? "▶ " : "") + x.at.slice(5, 16).replace("T", " "), x.club + (x.practice ? " (no ball read)" : ""), x.ballSpeed && mph(x.ballSpeed), x.clubSpeed && mph(x.clubSpeed),
+    const cells = [(x.video || x.video2 ? "▶ " : "") + x.at.slice(5, 16).replace("T", " "), (Drills.byId(x.drill)?.name ?? x.club) + (x.practice && !Drills.byId(x.drill) ? " (no ball read)" : ""), x.ballSpeed && mph(x.ballSpeed), x.clubSpeed && mph(x.clubSpeed),
       x.launch && one(x.launch) + "°", side(x.direction), side(x.face), side(x.path), x.attack && one(x.attack) + "°", x.spin && Math.round(x.spin) + (x.spinMeasured ? "" : " est."), x.backMs && one(x.backMs / x.downMs)];
     if (x.video || x.video2) { tr.title = "Click to replay this swing"; tr.onclick = () => openClip(x); }
     tr.append(...cells.map(c => make("td", c || "–")));
@@ -238,11 +163,9 @@ function shotsPage() {
   }));
 }
 
-let page = "practice";
-function draw() { ({ practice, swing: swingPage, shots: shotsPage })[page](); setup(); }
+function draw() { ({ practice, shots: shotsPage })[page](); setup(); }
 for (const b of document.querySelectorAll("nav button")) b.onclick = () => {
   page = b.dataset.page; for (const x of document.querySelectorAll("nav button")) { x.toggleAttribute("aria-current", x === b); $(x.dataset.page).hidden = x !== b; }
-  if (page === "swing") reviewBaseline();
   b.blur(); draw();
 };
 // The setup bar points at the next thing to turn on, and goes away on the Practice page once all three are on.
@@ -327,11 +250,11 @@ async function take(c, from) {
   if (!blob.size) { log("the webcam recording was empty"); return null; }
   return { blob, at: r.at };
 }
-async function keepClip(s) {
+async function keepClip(s, began = null) {
   if (!front.stream && !behind.stream) return;
   const heard = performance.now(), name = `swing-${visit}-${String(++clipNo).padStart(3, "0")}`, end = TYPE.includes("mp4") ? ".mp4" : ".webm";
   // The R10 reports a few seconds after the swing. Start the replay a little before it began reading.
-  let from = (heard - swingAt < 10000 ? swingAt : heard - 3000) - LEAD;
+  let from = (began ?? (heard - swingAt < 10000 ? swingAt : heard - 3000)) - LEAD;
   const [a, b] = await Promise.all([take(front, from), take(behind, from)]);
   if (!a && !b) return;
   // Both start times point at the same moment, so the two views can be shown together.
@@ -406,7 +329,7 @@ function cameraOff(c, text) {
   if (!front.stream && !behind.stream) clearInterval(beat);
   $(c.key).textContent = c.off; $("view" + c.n).srcObject = null; $("view" + c.n).hidden = c === behind; $("expo" + c.n).hidden = $("foc" + c.n).hidden = true;
   if (text) { $("livetext" + c.n).textContent = text; if (!text.endsWith("off.")) status(text, "bad"); }
-  setup();
+  draw();
 }
 async function cameraOn(c, id = load(c.key, "")) {
   cameraOff(c); c.slips = c.nudges = 0; c.falls = [];
@@ -443,7 +366,7 @@ async function cameraOn(c, id = load(c.key, "")) {
     if (c.exposure !== null || canFocus(can)) picture(c);
     hold(c);
     if (canFocus(can) && c.focus !== null && c.way !== "set") nap(600).then(() => c.stream === got && !c.focusing && c.focus !== null && lensTo(c, c.focus)).catch(e => log("focus: " + e.message));
-    clearInterval(beat); beat = setInterval(turnOver, 250); record(c); setup();
+    clearInterval(beat); beat = setInterval(turnOver, 250); record(c); draw();
     if (c === front) Swing.ready().catch(e => log("body tracking: " + e.message));
   } catch (e) {
     log(c.key + ": " + e.name + " " + e.message);
@@ -639,8 +562,7 @@ async function openHistory() {
   for (const s of shots) { if (!all.has(keyOf(s)) && !mine.includes(s)) mine.push(s); all.set(keyOf(s), s); }
   shots = [...all.values()].sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0); reviews = { ...swings, ...reviews }; swingsChanged = true;
   log(`history: ${found} shots in ${files.length} files, ${shots.length} in all`);
-  if (!session) findSession();
-  keep(); draw(); reviewBaseline();
+  keep(); draw();
 }
 async function useFolder() { showSaving(); await openHistory().catch(e => { log("history: " + e.message); status("Couldn't read your saved history from the folder.", "bad"); }); saveSoon(0); }
 $("folder").onclick = async () => {
@@ -727,7 +649,7 @@ async function stayConnected() {
     status(tries < 4 ? `Reconnecting: ${why}.` : `Still trying: ${why}. Check that the R10 is on, or turn it off and on.`, "bad");
     await new Promise(r => setTimeout(r, Math.min(1000 * 2 ** (tries - 1), 8000)));
   }
-  $("connect").textContent = "Connect the R10"; $("all").hidden = false; status("Not connected."); setup();
+  $("connect").textContent = "Connect the R10"; $("all").hidden = false; status("Not connected."); draw();
 }
 // Once the R10 is known, Connect goes straight to it. A new visit remembers it only if the browser allows that.
 $("connect").onclick = () => choose(false);
@@ -749,7 +671,7 @@ async function choose(all) {
       log("chosen with the " + (all ? "full list" : "R10 search"));
     }
     wanted = true; $("all").hidden = true; $("connect").textContent = "Disconnect"; log("chose " + device.name);
-    stayAwake(); setup();
+    stayAwake(); draw();
     await stayConnected();
   } catch (e) {
     log("connect: " + e.name + " " + e.message); $("all").hidden = false;
@@ -765,7 +687,7 @@ $("csv").onclick = () => save(`iron-shots-${fileStamp()}.csv`, csvText(shots), "
 $("savelog").onclick = () => save(`iron-coach-log-${fileStamp()}.txt`, lines.join("\r\n"), "text/plain");
 $("club").append(...["4 iron", "5 iron", "6 iron", "7 iron", "8 iron", "9 iron", "Pitching wedge"].map(c => new Option(c, c)));
 $("club").value = club; $("feet").value = feet;
-$("club").onchange = e => { club = e.target.value; store("club", club); part = null; e.target.blur(); draw(); };
+$("club").onchange = e => { club = e.target.value; store("club", club); e.target.blur(); draw(); };
 $("feet").onchange = e => {
   const v = parseFloat(e.target.value);
   if (v >= 5 && v <= 10) { feet = v; store("feet", feet); if (live?.awake) live.session.request(environment(feet)); }
@@ -773,4 +695,4 @@ $("feet").onchange = e => {
 };
 log(`Iron Coach ${VERSION}, ${navigator.userAgent}`);
 status(navigator.bluetooth ? "Not connected." : "This browser can't use Bluetooth. Open the page in Edge or Chrome.", navigator.bluetooth ? "" : "bad");
-findSession(); draw();
+draw();
