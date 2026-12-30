@@ -1,5 +1,5 @@
 "use strict";
-const VERSION = "0.8 test";
+const VERSION = "0.9 test";
 const $ = id => document.getElementById(id);
 const make = (tag, text, look) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (look) e.className = look; return e; };
 // This version keeps its own copy of everything, and starts from what 0.5 already had.
@@ -288,8 +288,8 @@ function onEvent(e) {
 // The front camera is the one the swing is read from. The second one films from behind the hands.
 // Recorders start every 4 s and overlap, so one of them always holds the seconds before a swing.
 const EVERY = 4000, LEAD = 2500, KEEP = 40, unsaved = new Set();
-const front = { n: "", key: "camera", stream: null, recorders: [], exposure: load("exposure", null), focus: load("focus", null), off: "Turn on webcam", on: "Turn off webcam", hint: "Fit your whole body and the club in view, from setup to finish." };
-const behind = { n: "2", key: "camera2", stream: null, recorders: [], exposure: load("exposure2", null), focus: load("focus2", null), off: "Add a second camera", on: "Turn off second camera", hint: "Put this one behind your hands, about hand height, looking toward the target." };
+const front = { n: "", key: "camera", stream: null, recorders: [], exposure: load("exposure", null), focus: load("focus", null), sharp: load("sharp", 0), slips: 0, nudges: 0, focusing: false, off: "Turn on webcam", on: "Turn off webcam", hint: "Fit your whole body and the club in view, from setup to finish." };
+const behind = { n: "2", key: "camera2", stream: null, recorders: [], exposure: load("exposure2", null), focus: load("focus2", null), sharp: load("sharp2", 0), slips: 0, nudges: 0, focusing: false, off: "Add a second camera", on: "Turn off second camera", hint: "Put this one behind your hands, about hand height, looking toward the target." };
 let beat = 0, swingAt = -1e9, clipNo = 0, showing = null;
 const clips = new Map(); // file name -> clip, for this visit's latest swings
 const TYPE = ["video/mp4;codecs=avc1.640028", "video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(t => window.MediaRecorder?.isTypeSupported(t));
@@ -409,7 +409,7 @@ function cameraOff(c, text) {
   setup();
 }
 async function cameraOn(c, id = load(c.key, "")) {
-  cameraOff(c);
+  cameraOff(c); c.slips = c.nudges = 0; c.falls = [];
   if (!TYPE || !navigator.mediaDevices) return cameraOff(c, "This browser can't record a webcam. Open the page in Edge.");
   const want = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } }, get = x => navigator.mediaDevices.getUserMedia({ video: x ? { ...want, deviceId: { exact: x } } : want });
   const other = c === front ? behind : front, taken = other.stream?.getVideoTracks()[0].getSettings().deviceId;
@@ -456,7 +456,72 @@ function showFocus(c) {
   const at = c.focus ?? c.stream?.getVideoTracks()[0].getSettings().focusDistance;
   if (at !== undefined) $("lens" + c.n).value = at;
 }
-// Each call replaces the settings from the last one, so exposure and focus always go together.
+// How sharp the middle of the picture is, where the player and the back wall are. Things close to the camera sit at the edges.
+const lookAt = Object.assign(document.createElement("canvas"), { width: 380, height: 210 }).getContext("2d", { willReadFrequently: true });
+function sharpness(video) {
+  const w = video.videoWidth, h = video.videoHeight, W = 380, H = 210;
+  if (!w) return 0;
+  lookAt.drawImage(video, w * .2, h * .055, w * .594, h * .583, 0, 0, W, H);
+  const d = lookAt.getImageData(0, 0, W, H).data, g = i => d[i * 4] * .3 + d[i * 4 + 1] * .59 + d[i * 4 + 2] * .11;
+  let sum = 0, sq = 0, n = 0;
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x, v = 4 * g(i) - g(i - 1) - g(i + 1) - g(i - W) - g(i + W); sum += v; sq += v * v; n++; }
+  return sq / n - (sum / n) ** 2;
+}
+const nap = ms => new Promise(r => setTimeout(r, ms));
+// Focus goes on its own, because sending exposure along with it can start the camera's autofocus again.
+async function lensTo(c, at) {
+  const track = c.stream?.getVideoTracks()[0]; if (!track) throw new Error("the webcam is off");
+  const { min, max, step = 1 } = track.getCapabilities().focusDistance;
+  await track.applyConstraints({ advanced: [{ focusMode: "manual", focusDistance: Math.min(max, Math.max(min, min + Math.round((at - min) / step) * step)) }] });
+  if (c.exposure !== null && track.getSettings().exposureMode === "continuous") picture(c);
+}
+// Steps the lens through its range, keeps the sharpest spot, then checks that the camera stays there.
+async function sharpen(c) {
+  if (c.focusing || !c.stream) return;
+  const button = $("sharpen" + c.n), say = t => { $("livetext" + c.n).textContent = t; }, view = $("view" + c.n), stream = c.stream;
+  c.focusing = true; button.disabled = true; say("Finding the sharpest focus. Keep the picture still for about 15 seconds.");
+  try {
+    const { min, max, step = 1 } = stream.getVideoTracks()[0].getCapabilities().focusDistance, seen = [], before = sharpness(view);
+    const sample = async ms => { const got = []; for (const end = performance.now() + ms; performance.now() < end; await nap(70)) got.push(sharpness(view)); return got; };
+    const visit = async at => { if (c.stream !== stream) throw new Error("the webcam was turned off"); await lensTo(c, at); await nap(250); const got = await sample(300); seen.push({ at: Math.round(at * 100) / 100, best: Math.round(Math.max(...got)), last: Math.round(got.at(-1)) }); };
+    const top = () => seen.reduce((a, b) => b.best > a.best ? b : a), gap = Math.max(step, (max - min) / 16);
+    for (let k = 0; k <= 16 && min + k * gap <= max + step / 2; k++) await visit(min + k * gap);
+    const middle = top().at, fine = gap / 4;
+    if (fine >= step) for (let k = -3; k <= 3; k++) { const at = middle + k * fine; if (k && at >= min && at <= max) await visit(at); }
+    const best = top(), worst = Math.min(...seen.map(x => x.best));
+    log(`${c.key} focus search from ${Math.round(before)}: ${JSON.stringify(seen.map(x => [x.at, x.best, x.last]))}`);
+    if (best.best < worst * 1.5) { say("Moving the focus made no real difference. Wipe the lens, then try again."); picture(c); return; }
+    c.focus = best.at; c.sharp = best.best; c.slips = c.nudges = 0; c.falls = []; store("focus" + c.n, c.focus); store("sharp" + c.n, c.sharp); showFocus(c);
+    await lensTo(c, best.at); await nap(400);
+    const after = await sample(3000);
+    log(`${c.key} focus at ${best.at}, sharpness over 3 s ${JSON.stringify(after.filter((_, i) => i % 5 === 0).map(Math.round))}`);
+    say(after.at(-1) >= best.best * .5 ? "Focus found, and it's holding." : "Focus found, but the camera moved away from it. The app will keep putting it back.");
+  } catch (e) { log("focus search: " + e.message); if (c.stream) say("Couldn't set the focus: " + e.message); }
+  finally { c.focusing = false; button.disabled = false; }
+}
+// Some cameras drift back to their own focus. While focus is held, put it back when the picture goes soft, but never during a swing.
+setInterval(async () => {
+  for (const c of [front, behind]) {
+    if (!c.stream || c.focus === null || !c.sharp || c.focusing || c.nudges >= 4) continue;
+    if (live && (live.session.state === 3 || live.session.state === 4)) continue;
+    const now = sharpness($("view" + c.n));
+    if (now >= c.sharp * .5) { c.slips = 0; if (c.nudges) { log(`${c.key} focus back, sharpness ${Math.round(now)}`); c.nudges = 0; } continue; }
+    if (!now || ++c.slips < 2) continue;
+    c.slips = 0; c.nudges++;
+    // A camera that keeps pulling away would make the picture pulse, so stop after 6 slips in a minute.
+    c.falls = [...(c.falls ?? []).filter(t => performance.now() - t < 60000), performance.now()];
+    if (c.falls.length > 6) { c.nudges = 4; c.falls = []; log(c.key + " focus keeps slipping, stopped putting it back"); $("livetext" + c.n).textContent = "This webcam won't hold its focus. Clear anything close to it out of view, tick Auto, and turn it off and on."; continue; }
+    c.focusing = true;
+    log(`${c.key} focus slipped, sharpness ${Math.round(now)} of ${Math.round(c.sharp)}, putting it back, try ${c.nudges}`);
+    try {
+      const { min, max } = c.stream.getVideoTracks()[0].getCapabilities().focusDistance, away = (max - min) / 16;
+      await lensTo(c, c.focus + away > max ? c.focus - away : c.focus + away); await nap(150); await lensTo(c, c.focus);
+    } catch (e) { log("focus: " + e.message); }
+    c.focusing = false;
+    if (c.nudges === 4) { log(c.key + " focus will not hold"); $("livetext" + c.n).textContent = "The picture is softer than when you set the focus. Press Sharpen to set it again."; }
+  }
+}, 1000);
+// Exposure and focus together, for when the camera starts or the exposure changes.
 function picture(c) {
   const track = c.stream?.getVideoTracks()[0], can = track?.getCapabilities?.() ?? {}, want = {}, within = (r, x) => Math.min(r.max, Math.max(r.min, x));
   if (c.exposure !== null) $("exposure" + c.n).value = c.exposure;
@@ -469,12 +534,13 @@ function picture(c) {
 }
 for (const c of [front, behind]) {
   $("exposure" + c.n).oninput = e => { c.exposure = +e.target.value; store("exposure" + c.n, c.exposure); picture(c); };
-  $("lens" + c.n).oninput = e => { c.focus = +e.target.value; store("focus" + c.n, c.focus); picture(c); };
+  $("lens" + c.n).oninput = e => { c.focus = +e.target.value; c.sharp = 0; store("focus" + c.n, c.focus); store("sharp" + c.n, 0); lensTo(c, c.focus).catch(e => log("focus: " + e.message)); };
+  $("sharpen" + c.n).onclick = () => sharpen(c);
   $("lens" + c.n).onchange = () => log(`${c.key} focus held at ${c.focus}`);
   // Turning auto off holds the focus where the camera has it now.
   $("auto" + c.n).onchange = e => {
     c.focus = e.target.checked ? null : c.stream?.getVideoTracks()[0].getSettings().focusDistance ?? +$("lens" + c.n).value;
-    store("focus" + c.n, c.focus); showFocus(c); picture(c); log(`${c.key} focus ${c.focus === null ? "auto" : "held at " + c.focus}`);
+    c.sharp = 0; store("sharp" + c.n, 0); store("focus" + c.n, c.focus); showFocus(c); picture(c); log(`${c.key} focus ${c.focus === null ? "auto" : "held at " + c.focus}`);
   };
   $("cameras" + c.n).onchange = e => cameraOn(c, e.target.value);
 }
