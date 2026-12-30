@@ -1,5 +1,5 @@
 "use strict";
-const VERSION = "0.7 test";
+const VERSION = "0.8 test";
 const $ = id => document.getElementById(id);
 const make = (tag, text, look) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (look) e.className = look; return e; };
 // This version keeps its own copy of everything, and starts from what 0.5 already had.
@@ -288,8 +288,8 @@ function onEvent(e) {
 // The front camera is the one the swing is read from. The second one films from behind the hands.
 // Recorders start every 4 s and overlap, so one of them always holds the seconds before a swing.
 const EVERY = 4000, LEAD = 2500, KEEP = 40, unsaved = new Set();
-const front = { n: "", key: "camera", stream: null, recorders: [], exposure: load("exposure", null), off: "Turn on webcam", on: "Turn off webcam", hint: "Fit your whole body and the club in view, from setup to finish." };
-const behind = { n: "2", key: "camera2", stream: null, recorders: [], exposure: load("exposure2", null), off: "Add a second camera", on: "Turn off second camera", hint: "Put this one behind your hands, about hand height, looking toward the target." };
+const front = { n: "", key: "camera", stream: null, recorders: [], exposure: load("exposure", null), focus: load("focus", null), off: "Turn on webcam", on: "Turn off webcam", hint: "Fit your whole body and the club in view, from setup to finish." };
+const behind = { n: "2", key: "camera2", stream: null, recorders: [], exposure: load("exposure2", null), focus: load("focus2", null), off: "Add a second camera", on: "Turn off second camera", hint: "Put this one behind your hands, about hand height, looking toward the target." };
 let beat = 0, swingAt = -1e9, clipNo = 0, showing = null;
 const clips = new Map(); // file name -> clip, for this visit's latest swings
 const TYPE = ["video/mp4;codecs=avc1.640028", "video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(t => window.MediaRecorder?.isTypeSupported(t));
@@ -404,7 +404,7 @@ function cameraOff(c, text) {
   c.recorders.forEach(drop); c.recorders = [];
   c.stream?.getTracks().forEach(t => { t.onended = null; t.stop(); }); c.stream = null;
   if (!front.stream && !behind.stream) clearInterval(beat);
-  $(c.key).textContent = c.off; $("view" + c.n).srcObject = null; $("view" + c.n).hidden = c === behind; $("expo" + c.n).hidden = true;
+  $(c.key).textContent = c.off; $("view" + c.n).srcObject = null; $("view" + c.n).hidden = c === behind; $("expo" + c.n).hidden = $("foc" + c.n).hidden = true;
   if (text) { $("livetext" + c.n).textContent = text; if (!text.endsWith("off.")) status(text, "bad"); }
   setup();
 }
@@ -431,8 +431,16 @@ async function cameraOn(c, id = load(c.key, "")) {
     log(`${c.key} ${track.label}, ${set.width}x${set.height} at ${Math.round(set.frameRate ?? 0)}, ${TYPE}`);
     const list = await plugged(), pick = $("cameras" + c.n);
     pick.replaceChildren(...list.map(d => new Option(d.label || "Webcam", d.deviceId, false, d.deviceId === set.deviceId))); pick.hidden = list.length < 2;
-    $("expo" + c.n).hidden = !track.getCapabilities?.().exposureTime;
-    if (c.exposure !== null) expose(c);
+    const can = track.getCapabilities?.() ?? {};
+    log(`${c.key} picture controls ${JSON.stringify({ focusMode: can.focusMode, focusDistance: can.focusDistance, exposureTime: can.exposureTime, now: { focusMode: set.focusMode, focusDistance: set.focusDistance, exposureMode: set.exposureMode, exposureTime: set.exposureTime }, chosen: { focus: c.focus, exposure: c.exposure } })}`);
+    $("expo" + c.n).hidden = !can.exposureTime;
+    $("foc" + c.n).hidden = !canFocus(can);
+    if (canFocus(can)) {
+      const { min, max, step } = can.focusDistance;
+      Object.assign($("lens" + c.n), { min, max, step: step || "any" });
+      showFocus(c);
+    }
+    if (c.exposure !== null || canFocus(can)) picture(c);
     clearInterval(beat); beat = setInterval(turnOver, 250); record(c); setup();
     if (c === front) Swing.ready().catch(e => log("body tracking: " + e.message));
   } catch (e) {
@@ -442,13 +450,32 @@ async function cameraOn(c, id = load(c.key, "")) {
       : e.name === "NotReadableError" ? "That camera couldn't start. Close other apps that use it, or plug it into a different USB port." : "Couldn't start the webcam: " + e.message);
   }
 }
-function expose(c) {
-  const track = c.stream?.getVideoTracks()[0], can = track?.getCapabilities?.().exposureTime;
-  $("exposure" + c.n).value = c.exposure;
-  if (can) track.applyConstraints({ advanced: [{ exposureMode: "manual", exposureTime: Math.min(can.max, Math.max(can.min, 10000 * 2 ** c.exposure)) }] }).catch(e => log("exposure: " + e.message));
+const canFocus = can => !!can.focusDistance && can.focusDistance.max > can.focusDistance.min && !!can.focusMode?.includes("manual");
+function showFocus(c) {
+  $("auto" + c.n).checked = c.focus === null; $("lens" + c.n).disabled = c.focus === null;
+  const at = c.focus ?? c.stream?.getVideoTracks()[0].getSettings().focusDistance;
+  if (at !== undefined) $("lens" + c.n).value = at;
+}
+// Each call replaces the settings from the last one, so exposure and focus always go together.
+function picture(c) {
+  const track = c.stream?.getVideoTracks()[0], can = track?.getCapabilities?.() ?? {}, want = {}, within = (r, x) => Math.min(r.max, Math.max(r.min, x));
+  if (c.exposure !== null) $("exposure" + c.n).value = c.exposure;
+  if (can.exposureTime && c.exposure !== null) Object.assign(want, { exposureMode: "manual", exposureTime: within(can.exposureTime, 10000 * 2 ** c.exposure) });
+  if (canFocus(can)) {
+    if (c.focus !== null) Object.assign(want, { focusMode: "manual", focusDistance: within(can.focusDistance, c.focus) });
+    else if (can.focusMode.includes("continuous")) want.focusMode = "continuous";
+  }
+  if (Object.keys(want).length) track.applyConstraints({ advanced: [want] }).catch(e => log("picture: " + e.message));
 }
 for (const c of [front, behind]) {
-  $("exposure" + c.n).oninput = e => { c.exposure = +e.target.value; store("exposure" + c.n, c.exposure); expose(c); };
+  $("exposure" + c.n).oninput = e => { c.exposure = +e.target.value; store("exposure" + c.n, c.exposure); picture(c); };
+  $("lens" + c.n).oninput = e => { c.focus = +e.target.value; store("focus" + c.n, c.focus); picture(c); };
+  $("lens" + c.n).onchange = () => log(`${c.key} focus held at ${c.focus}`);
+  // Turning auto off holds the focus where the camera has it now.
+  $("auto" + c.n).onchange = e => {
+    c.focus = e.target.checked ? null : c.stream?.getVideoTracks()[0].getSettings().focusDistance ?? +$("lens" + c.n).value;
+    store("focus" + c.n, c.focus); showFocus(c); picture(c); log(`${c.key} focus ${c.focus === null ? "auto" : "held at " + c.focus}`);
+  };
   $("cameras" + c.n).onchange = e => cameraOn(c, e.target.value);
 }
 $("camera").onclick = async () => {

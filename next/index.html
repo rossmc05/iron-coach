@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="../icon.svg">
-<title>Iron Coach 0.7 test</title>
+<title>Iron Coach 0.8 test</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -49,9 +49,9 @@
   <div id="last"></div>
   <div id="videos">
     <figure><figcaption id="livetext">Turn on the webcam to see yourself here.</figcaption><video id="view" autoplay muted playsinline></video>
-      <div class="bar"><select id="cameras" aria-label="Front webcam" hidden></select><label id="expo" hidden>Exposure <input id="exposure" type="range" min="-11" max="-3" step="1"></label><label>R10 to ball <input id="feet" type="number" min="5" max="10" step="0.5"> ft</label></div></figure>
+      <div class="bar"><select id="cameras" aria-label="Front webcam" hidden></select><label id="expo" hidden>Exposure <input id="exposure" type="range" min="-11" max="-3" step="1"></label><span id="foc" class="bar" hidden><label>Focus <input id="lens" type="range"></label> <label><input id="auto" type="checkbox" checked> Auto</label></span><label>R10 to ball <input id="feet" type="number" min="5" max="10" step="0.5"> ft</label></div></figure>
     <figure><figcaption id="livetext2">A second camera behind your hands shows your swing path. It's optional.</figcaption><video id="view2" autoplay muted playsinline hidden></video>
-      <div class="bar"><button id="camera2">Add a second camera</button><select id="cameras2" aria-label="Second camera" hidden></select><label id="expo2" hidden>Exposure <input id="exposure2" type="range" min="-11" max="-3" step="1"></label></div></figure>
+      <div class="bar"><button id="camera2">Add a second camera</button><select id="cameras2" aria-label="Second camera" hidden></select><label id="expo2" hidden>Exposure <input id="exposure2" type="range" min="-11" max="-3" step="1"></label><span id="foc2" class="bar" hidden><label>Focus <input id="lens2" type="range"></label> <label><input id="auto2" type="checkbox" checked> Auto</label></span></div></figure>
     <figure><figcaption id="replaytext">Your swing replays here after each shot.</figcaption><video id="replay" muted playsinline></video></figure>
     <figure id="second" hidden><figcaption>The same swing from behind</figcaption><video id="replay2" muted playsinline></video></figure>
   </div>
